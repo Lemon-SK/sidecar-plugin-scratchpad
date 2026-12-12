@@ -2,7 +2,7 @@
   "id": "plugin.scratchpad",
   "name": "Scratchpad",
   "description": "Personal sticky notes and quick drafts stored in the plugin's own schema.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "sidecarCompat": "^1.1.0",
   "defaultState": "disabled",
   "permissions": ["read", "write_personal"],
@@ -30,7 +30,12 @@
   ],
   "extensions": {
     "nav": [
-      { "id": "scratchpad-nav", "label": "Scratchpad", "href": "/p/plugin.scratchpad" }
+      {
+        "id": "scratchpad-nav",
+        "label": "Scratchpad",
+        "href": "/p/plugin.scratchpad",
+        "icon": "assets/nav-icon.svg"
+      }
     ],
     "dashboardWidgets": [
       {
