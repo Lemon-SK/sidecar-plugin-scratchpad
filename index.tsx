@@ -223,7 +223,7 @@ const ColorPicker = ({ value, onChange, disabled = false, label = 'Note color', 
         {COLORS.map(color => {
             const palette = PALETTE[color];
             const selected = value === color;
-            const dot = size === 'md' ? 'h-7 w-7' : 'h-5 w-5';
+            const dot = size === 'md' ? 'h-8 w-8' : 'h-7 w-7';
             return (
                 <button
                     key={color}
@@ -233,6 +233,7 @@ const ColorPicker = ({ value, onChange, disabled = false, label = 'Note color', 
                     aria-label={palette.label}
                     aria-pressed={selected}
                     title={palette.label}
+                    data-requires-write
                     data-scratchpad-color={color}
                     className={`flex ${dot} items-center justify-center rounded-full border transition disabled:opacity-50`}
                     style={{
@@ -301,29 +302,34 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
         void load();
     }, [load]);
 
-    const saveDraft = useCallback(async (content: string, color: ColorId) => {
+    const draftVersion = useRef(0);
+    const draftQueue = useRef(Promise.resolve());
+    const saveDraft = useCallback((content: string, color: ColorId) => {
+        const version = ++draftVersion.current;
         setDraftState('saving');
-        try {
-            const body = await call(`${base}/draft`, {
-                method: 'PUT',
-                body: JSON.stringify({ content: content.slice(0, MAX_CONTENT), color }),
-            });
-            const record = isRecord(body) ? body : {};
-            setDraftState(typeof record.error === 'string' ? 'error' : 'saved');
-        } catch {
-            setDraftState('error');
-        }
+        draftQueue.current = draftQueue.current.then(async () => {
+            try {
+                const body = await call(`${base}/draft`, {
+                    method: 'PUT',
+                    body: JSON.stringify({ content: content.slice(0, MAX_CONTENT), color }),
+                });
+                if (version !== draftVersion.current) return;
+                setDraftState(!isRecord(body) || typeof body.error === 'string' ? 'error' : 'saved');
+            } catch {
+                if (version === draftVersion.current) setDraftState('error');
+            }
+        });
     }, [base]);
 
     // Auto-save: 700 ms after the last keystroke (or colour change) the draft is written to the plugin's own KV store.
     useEffect(() => {
-        if (!draftDirty) return undefined;
+        if (!draftDirty || pending === 'create') return undefined;
         const timer = setTimeout(() => {
             setDraftDirty(false);
             void saveDraft(draft, draftColor);
         }, 700);
         return () => clearTimeout(timer);
-    }, [draft, draftColor, draftDirty, saveDraft]);
+    }, [draft, draftColor, draftDirty, pending, saveDraft]);
 
     const patchNote = useCallback(async (note: Note, patch: { content?: string; color?: ColorId; isPinned?: boolean }) => {
         setPending(note.id);
@@ -336,7 +342,8 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                 return false;
             }
             const updated = parseNote(record.item);
-            if (updated) setNotes(current => sortNotes(current.map(entry => (entry.id === updated.id ? updated : entry))));
+            if (!updated) throw new Error();
+            setNotes(current => sortNotes(current.map(entry => (entry.id === updated.id ? updated : entry))));
             return true;
         } catch {
             setError(ERROR_COPY.unavailable);
@@ -363,7 +370,8 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                 return;
             }
             const created = parseNote(record.item);
-            if (created) setNotes(current => sortNotes([created, ...current.filter(entry => entry.id !== created.id)]));
+            if (!created) throw new Error();
+            setNotes(current => sortNotes([created, ...current.filter(entry => entry.id !== created.id)]));
             composerTouched.current = true;
             setDraft('');
             setDraftColor('yellow');
@@ -447,7 +455,7 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
     }, [notes, query]);
 
     const pinnedCount = useMemo(() => notes.filter(note => note.is_pinned).length, [notes]);
-    const draftStatus = draftState === 'saving'
+    const draftStatus = draftDirty ? 'Unsaved changes' : draftState === 'saving'
         ? 'Saving draft…'
         : draftState === 'saved'
             ? 'Draft saved'
@@ -456,11 +464,11 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                 : '';
 
     return (
-        <div className="space-y-6" data-plugin-extension="scratchpad-home" data-scratchpad-subpath={subpathLabel}>
+        <div className="app-page min-w-0 space-y-6" style={{ overflowWrap: 'anywhere' }} data-plugin-extension="scratchpad-home" data-scratchpad-subpath={subpathLabel}>
             {/* Compact toolbar: the host already renders the page header. */}
-            <div className="flex flex-wrap items-center justify-end gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="relative w-full sm:max-w-xs">
-                    <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500">
+                    <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400">
                         <SearchIcon />
                     </span>
                     <label htmlFor="scratchpad-search" className="sr-only">Search notes</label>
@@ -470,11 +478,12 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                         value={query}
                         onChange={event => setQuery(event.target.value)}
                         placeholder="Search notes"
-                        className="app-control h-9 w-full pl-8 pr-3 text-sm"
+                        className="app-control app-touch-target min-w-0 w-full pl-8 pr-3 text-sm"
+                        disabled={editingId !== null}
                         data-scratchpad-search
                     />
                 </div>
-                <p className="text-[11px] text-zinc-500" data-scratchpad-counts>
+                <p className="text-xs text-zinc-400" data-scratchpad-counts>
                     {notes.length === 1 ? '1 note' : `${notes.length} notes`}
                     {pinnedCount > 0 ? ` · ${pinnedCount} pinned` : ''}
                     {query.trim().length > 0 ? ` · ${visible.length} matching` : ''}
@@ -482,8 +491,9 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                 <button
                     type="button"
                     onClick={() => { void importLegacy(); }}
-                    disabled={importing}
-                    className="app-secondary-button text-xs"
+                    disabled={importing || loading || pending !== null || editingId !== null}
+                    className="app-secondary-button app-touch-target"
+                    data-requires-write
                     data-scratchpad-import
                 >
                     <DownloadIcon />
@@ -492,9 +502,9 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
             </div>
 
             {/* Composer ------------------------------------------------------ */}
-            <section className="app-panel overflow-hidden" data-scratchpad-composer>
+            <section data-requires-write className="app-panel overflow-hidden" data-scratchpad-composer>
                 <div className="flex items-start gap-3 border-b border-zinc-800 p-4 sm:p-5">
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-400">
+                    <span className="hidden h-9 w-9 sm:flex shrink-0 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-400">
                         <NoteIcon />
                     </span>
                     <div className="min-w-0 flex-1">
@@ -510,17 +520,18 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                                 setDraft(event.target.value);
                                 setDraftDirty(true);
                             }}
-                            onFocus={() => { composerTouched.current = true; }}
-                            className="min-h-24 w-full resize-y bg-transparent text-[15px] leading-6 text-zinc-100 outline-none placeholder:text-zinc-600"
+                            disabled={loading || pending === 'create'}
+                            className="app-control block min-h-24 w-full resize-y p-3 text-[15px] leading-6"
                             data-scratchpad-draft-input
                         />
                     </div>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-3 bg-[#0d0d0f] px-4 py-3 sm:px-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-[#0d0d0f] px-4 py-3">
                     <div className="flex flex-wrap items-center gap-3">
                         <ColorPicker
                             value={draftColor}
                             size="md"
+                            disabled={loading || pending === 'create'}
                             label="New note color"
                             onChange={color => {
                                 composerTouched.current = true;
@@ -529,22 +540,23 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                             }}
                         />
                         <span
-                            className={`text-[11px] ${draftState === 'error' ? 'text-red-600 dark:text-red-400' : 'text-zinc-500'}`}
+                            className={`text-xs ${draftState === 'error' ? 'text-red-600 dark:text-red-400' : 'text-zinc-400'}`}
                             data-scratchpad-draft-status={draftState}
                             aria-live="polite"
                         >
                             {draftStatus}
                         </span>
                     </div>
-                    <div className="flex items-center gap-3">
-                        <span className="text-[11px] tabular-nums text-zinc-500">
+                    <div className="flex flex-wrap items-center gap-3">
+                        <span className="text-xs tabular-nums text-zinc-400">
                             {draft.length}/{MAX_CONTENT}
                         </span>
                         <button
                             type="button"
                             onClick={() => { void addNote(); }}
-                            disabled={pending === 'create' || draft.trim().length === 0}
-                            className="app-primary-button text-xs"
+                            disabled={loading || pending !== null || draft.trim().length === 0}
+                            className="app-primary-button app-touch-target"
+                            data-requires-write
                             data-scratchpad-add
                         >
                             <NoteIcon width={14} height={14} />
@@ -560,18 +572,20 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                 </p>
             )}
             {notice && (
-                <p data-scratchpad-notice className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-xs leading-5 text-emerald-700 dark:text-emerald-300">
+                <p role="status" data-scratchpad-notice className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-xs leading-5 text-emerald-700 dark:text-emerald-300">
                     {notice}
                 </p>
             )}
 
             {/* Notes ---------------------------------------------------------- */}
             {loading ? (
-                <p className="text-xs leading-5 text-zinc-500" data-scratchpad-loading>Loading notes…</p>
+                <p role="status" className="text-xs leading-5 text-zinc-400" data-scratchpad-loading>Loading notes…</p>
+            ) : error && !notes.length ? (
+                <button type="button" className="app-secondary-button app-touch-target" onClick={() => void load()}>Retry loading notes</button>
             ) : visible.length === 0 ? (
-                <div className="app-empty-state px-4 text-xs" data-scratchpad-empty>
+                <div className="app-empty-state px-4" style={{ color: '#a1a1aa' }} role="status" data-scratchpad-empty>
                     {notes.length === 0
-                        ? 'No notes yet. Type above and add the first one.'
+                        ? 'No notes yet.'
                         : 'No notes match that search.'}
                 </div>
             ) : (
@@ -579,7 +593,7 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                     {visible.map(note => {
                         const palette = PALETTE[note.color];
                         const editing = editingId === note.id;
-                        const busy = pending === note.id;
+                        const busy = pending !== null || importing;
                         return (
                             <li
                                 key={note.id}
@@ -594,24 +608,25 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                                     style={{ backgroundColor: palette.stripe }}
                                 />
 
-                                <div className="flex items-start justify-between gap-2 border-b border-white/5 px-4 py-3 pl-5">
+                                <div className="flex flex-wrap items-center justify-between gap-1 border-b border-white/5 pr-3 py-2 pl-5">
                                     <span
-                                        className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider"
+                                        className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider"
                                         style={{ color: note.is_pinned ? palette.stripe : NOTE_INK_SOFT }}
                                     >
                                         <PinIcon filled={note.is_pinned} />
                                         {note.is_pinned ? 'Pinned' : palette.label}
                                     </span>
-                                    <div className="flex items-center gap-1">
+                                    <div data-requires-write className="flex items-center gap-1">
                                         <button
                                             type="button"
                                             onClick={() => { void patchNote(note, { isPinned: !note.is_pinned }); }}
-                                            disabled={busy}
+                                            disabled={busy || editing}
                                             aria-pressed={note.is_pinned}
                                             title={note.is_pinned ? 'Unpin note' : 'Pin note'}
                                             aria-label={note.is_pinned ? 'Unpin note' : 'Pin note'}
-                                            className="rounded-md p-1 transition hover:bg-white/5 disabled:opacity-50"
+                                            className="app-touch-target flex w-11 items-center justify-center rounded-md transition hover:bg-white/5 disabled:opacity-50"
                                             style={{ color: note.is_pinned ? palette.stripe : NOTE_INK_SOFT }}
+                                            data-requires-write
                                             data-scratchpad-pin={note.id}
                                         >
                                             <PinIcon filled={note.is_pinned} />
@@ -619,10 +634,11 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                                         <button
                                             type="button"
                                             onClick={() => (editing ? setEditingId(null) : startEdit(note))}
-                                            disabled={busy}
+                                            disabled={busy || (editingId !== null && !editing)}
                                             title={editing ? 'Cancel editing' : 'Edit note'}
                                             aria-label={editing ? 'Cancel editing' : 'Edit note'}
-                                            className="rounded-md p-1 text-zinc-400 transition hover:bg-white/5 hover:text-zinc-200 disabled:opacity-50"
+                                            className="app-touch-target flex w-11 items-center justify-center rounded-md text-zinc-400 transition hover:bg-white/5 disabled:opacity-50"
+                                            data-requires-write
                                             data-scratchpad-edit={note.id}
                                         >
                                             {editing ? <CloseIcon /> : <PencilIcon />}
@@ -630,10 +646,11 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                                         <button
                                             type="button"
                                             onClick={() => { void removeNote(note); }}
-                                            disabled={busy}
+                                            disabled={busy || editing}
                                             title="Delete note"
                                             aria-label="Delete note"
-                                            className="rounded-md p-1 text-zinc-400 transition hover:bg-white/5 hover:text-red-400 disabled:opacity-50"
+                                            className="app-touch-target flex w-11 items-center justify-center rounded-md text-zinc-400 transition hover:bg-white/5 hover:text-red-400 disabled:opacity-50"
+                                            data-requires-write
                                             data-scratchpad-delete={note.id}
                                         >
                                             <TrashIcon />
@@ -644,22 +661,29 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                                 {editing ? (
                                     <div className="flex flex-col gap-2 px-4 py-4 pl-5">
                                         <textarea
+                                            autoFocus
+                                            disabled={busy}
                                             value={editContent}
                                             maxLength={MAX_CONTENT}
                                             rows={5}
                                             onChange={event => setEditContent(event.target.value)}
+                                            onKeyDown={event => {
+                                                if (event.nativeEvent.isComposing) return;
+                                                if (event.key === 'Escape') setEditingId(null);
+                                                if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) void commitEdit(note);
+                                            }}
                                             aria-label="Note text"
-                                            className="w-full resize-y rounded-lg border border-white/10 bg-black/30 p-2 text-[15px] leading-6 outline-none"
-                                            style={{ color: NOTE_INK }}
+                                            className="app-control w-full resize-y p-2 text-[15px] leading-6"
+                                            data-requires-write
                                             data-scratchpad-editor={note.id}
                                         />
                                         <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <ColorPicker value={editColor} onChange={setEditColor} label="Note color" />
+                                            <ColorPicker disabled={busy} value={editColor} onChange={setEditColor} label="Note color" />
                                             <div className="flex items-center gap-2">
                                                 <button
                                                     type="button"
-                                                    onClick={() => setEditingId(null)}
-                                                    className="app-secondary-button text-xs"
+                                                    disabled={busy} onClick={() => setEditingId(null)}
+                                                    className="app-secondary-button app-touch-target"
                                                 >
                                                     Cancel
                                                 </button>
@@ -667,7 +691,8 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                                                     type="button"
                                                     onClick={() => { void commitEdit(note); }}
                                                     disabled={busy || editContent.trim().length === 0}
-                                                    className="app-primary-button text-xs"
+                                                    className="app-primary-button app-touch-target"
+                                                    data-requires-write
                                                     data-scratchpad-save={note.id}
                                                 >
                                                     {busy ? 'Saving…' : 'Save'}
@@ -676,15 +701,15 @@ export const ScratchpadPage = ({ subpath, apiBase = DEFAULT_API_BASE }: PageProp
                                         </div>
                                     </div>
                                 ) : (
-                                    <p
-                                        className="whitespace-pre-wrap break-words px-4 py-5 pl-5 text-[15px] leading-6 text-zinc-200"
+                                    <p tabIndex={0}
+                                        className="max-h-[26rem] overflow-y-auto whitespace-pre-wrap break-words px-4 py-5 pl-5 text-[15px] leading-6 text-zinc-200"
                                         style={{ color: NOTE_INK }}
                                     >
                                         {note.content}
                                     </p>
                                 )}
 
-                                <div className="flex items-center justify-between gap-2 border-t border-white/5 px-4 py-2.5 pl-5 text-[10px] text-zinc-500">
+                                <div className="flex items-center justify-between gap-2 border-t border-white/5 px-4 py-2.5 pl-5 text-xs text-zinc-400">
                                     <span>{note.updated_at ? `Updated ${relativeTime(note.updated_at)}` : 'Saved'}</span>
                                     <span>{note.content.length} chars</span>
                                 </div>
@@ -732,25 +757,25 @@ export const ScratchpadSummaryWidget = ({ accountDisplayName }: WidgetProps) => 
     const draftPreview = draft.content.trim();
 
     return (
-        <section className="app-panel flex h-full flex-col gap-2 p-4" data-plugin-extension="scratchpad-summary">
+        <section className="app-panel flex h-full min-w-0 flex-col gap-3 p-4" style={{ overflowWrap: 'anywhere' }} data-plugin-extension="scratchpad-summary">
             <header className="flex flex-col gap-0.5">
-                <p className="app-eyebrow">Scratchpad</p>
+                <p className="text-xs font-semibold uppercase tracking-wide text-zinc-400">Scratchpad</p>
                 <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">Notes and drafts</h3>
             </header>
 
             {state === 'failed' ? (
-                <p className="app-subtitle">The scratchpad is unavailable right now.</p>
+                <p role="alert" className="text-sm text-red-300">The scratchpad is unavailable right now.</p>
             ) : state === 'loading' ? (
-                <p className="app-subtitle" data-scratchpad-summary-loading>Loading…</p>
+                <p role="status" className="text-sm leading-5 text-zinc-400" data-scratchpad-summary-loading>Loading…</p>
             ) : (
                 <>
-                    <p className="app-subtitle" data-scratchpad-summary-count={notes.length}>
+                    <p role="status" className="text-sm leading-5 text-zinc-400" data-scratchpad-summary-count={notes.length}>
                         {notes.length === 1 ? '1 note' : `${notes.length} notes`}
                         {pinnedCount > 0 ? ` · ${pinnedCount} pinned` : ''} for {who}.
                     </p>
 
                     {notes.length === 0 ? (
-                        <p className="text-xs leading-5 text-zinc-500">No notes yet.</p>
+                        <p className="text-xs leading-5 text-zinc-400">No notes yet.</p>
                     ) : (
                         <ul className="flex flex-col gap-1.5" data-scratchpad-summary-list>
                             {previews.map(note => {
@@ -762,7 +787,7 @@ export const ScratchpadSummaryWidget = ({ accountDisplayName }: WidgetProps) => 
                                             className="mt-1.5 h-2 w-2 shrink-0 rounded-full border"
                                             style={{ backgroundColor: palette.stripe, borderColor: palette.border }}
                                         />
-                                        <span className="min-w-0 flex-1 truncate text-xs text-zinc-700 dark:text-zinc-300">
+                                        <span title={preview(note.content)} className="min-w-0 flex-1 truncate text-xs text-zinc-700 dark:text-zinc-300">
                                             {note.is_pinned ? '★ ' : ''}{preview(note.content)}
                                         </span>
                                     </li>
@@ -772,14 +797,14 @@ export const ScratchpadSummaryWidget = ({ accountDisplayName }: WidgetProps) => 
                     )}
 
                     {draftPreview.length > 0 && (
-                        <p className="truncate text-[11px] text-zinc-500" data-scratchpad-summary-draft>
+                        <p className="truncate text-xs text-zinc-400" data-scratchpad-summary-draft>
                             Draft: {preview(draftPreview)}
                         </p>
                     )}
                 </>
             )}
 
-            <a href={PAGE_HREF} className="mt-auto text-xs font-medium text-blue-600 underline-offset-2 hover:underline dark:text-blue-400">
+            <a href={PAGE_HREF} className="app-touch-target mt-auto inline-flex items-center self-start text-sm font-medium text-blue-600 underline-offset-2 hover:underline dark:text-blue-400">
                 Open scratchpad
             </a>
         </section>
