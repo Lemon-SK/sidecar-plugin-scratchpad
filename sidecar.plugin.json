@@ -2,7 +2,7 @@
   "id": "plugin.scratchpad",
   "name": "Scratchpad",
   "description": "Personal sticky notes and quick drafts stored in the plugin's own schema.",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "sidecarCompat": "^1.1.0",
   "defaultState": "disabled",
   "permissions": ["read", "write_personal"],
